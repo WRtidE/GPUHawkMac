@@ -126,17 +126,20 @@ struct Inventory: View {
                         Text("请在左侧勾选要监控的 GPU 型号").foregroundStyle(.secondary).padding(35)
                     }
                     ForEach(model.config.models.filter { focus.isEmpty || focus == $0 }, id: \.self) { gpu in
-                        if model.config.models.count > 1 {
-                            HStack {
-                                Text(gpu).font(.headline)
-                                Spacer()
-                                let count = model.snapshots.values.compactMap { $0.table[gpu]?.idle }
-                                if !count.isEmpty { Text("空闲 \(count.reduce(0, +)) 张").font(.caption).foregroundStyle(.secondary) }
-                            }.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
-                        }
-                        ForEach(model.targets) { region in
-                            regionRow(region, gpu: gpu)
-                            Divider().opacity(0.5)
+                        // 同一地区会出现在多个型号下，将地区行的标识限定在各自的型号内。
+                        VStack(spacing: 0) {
+                            if model.config.models.count > 1 {
+                                HStack {
+                                    Text(gpu).font(.headline)
+                                    Spacer()
+                                    let count = model.snapshots.values.compactMap { $0.table[gpu]?.idle }
+                                    if !count.isEmpty { Text("空闲 \(count.reduce(0, +)) 张").font(.caption).foregroundStyle(.secondary) }
+                                }.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
+                            }
+                            ForEach(model.targets) { region in
+                                regionRow(region, gpu: gpu)
+                                Divider().opacity(0.5)
+                            }
                         }
                     }
                 }

@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let window = section("窗口")
         window.addItem(withTitle: "显示 GPUHawk", action: #selector(show), keyEquivalent: "1").target = self
+        window.addItem(withTitle: "我的服务器", action: #selector(servers), keyEquivalent: "2").target = self
         window.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.mainMenu = main
@@ -81,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         if model.running && !model.submitting {
             menu.addItem(withTitle: "停止监控", action: #selector(stop), keyEquivalent: "").target = self
         }
+        menu.addItem(withTitle: "我的服务器", action: #selector(servers), keyEquivalent: "").target = self
         menu.addItem(withTitle: "打开实例控制台", action: #selector(console), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 GPUHawk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -96,6 +98,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     @objc private func stop() { model.stop() }
     @objc private func console() { NSWorkspace.shared.open(consoleURL) }
+    @objc private func servers() {
+        show()
+        guard mainWindow.attachedSheet == nil else { return }
+        if model.connected { model.showingServers = true }
+        else { model.panel = .login }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.showingServers = false
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
@@ -103,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model.submitting {
+        if model.submitting || model.serverCenter.submitting {
             show()
             NSSound.beep()
             return .terminateCancel

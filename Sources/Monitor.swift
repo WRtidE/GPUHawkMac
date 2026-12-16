@@ -126,7 +126,7 @@ struct Monitor {
         let message = description(region, gpu, machine)
         do {
             try await service.order(machine: machine, config: config)
-            return .stop(Notice(title: "AutoDL 已受理开机", detail: "\(message)\n已停止监控。请到控制台查看实例和计费。", console: true))
+            return .stop(Notice(title: "AutoDL 已受理开机", detail: "\(message)\n已停止监控。可在「我的服务器」查看实例并关机。", console: true))
         } catch ServiceError.refused(let reason) {
             let text = reason.filter { !$0.isWhitespace }
             if ["已满租", "已租满", "空闲GPU不足", "GPU数量不足", "已被租用"].contains(where: text.contains) {

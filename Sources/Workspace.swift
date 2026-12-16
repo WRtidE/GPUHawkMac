@@ -34,6 +34,7 @@ final class Workspace: ObservableObject {
                 if oldValue.models != config.models || oldValue.regions != config.regions || oldValue.pins != config.pins ||
                     oldValue.count != config.count || oldValue.priceText != config.priceText || oldValue.subUser != config.subUser {
                     clearResults()
+                    previewInventory()
                 }
             }
         }
@@ -48,10 +49,13 @@ final class Workspace: ObservableObject {
     @Published private(set) var prices: [String: (value: Int?, date: Date)] = [:]
     @Published var running = false
     @Published var refreshing = false
+    @Published private var previewTask: Task<Void, Never>?
     @Published var submitting = false
     @Published var next: Date?
     @Published var note: Notice?
     @Published var panel: Panel?
+    @Published var showingServers = false
+    @Published private(set) var serverCenter = ServerCenter()
     @Published var confirm = false
     @Published var token = ""
     @Published private(set) var wallet: Wallet?
@@ -64,10 +68,15 @@ final class Workspace: ObservableObject {
     private var job: Task<Void, Never>?
     private var activity: NSObjectProtocol?
     private var alerts = Availability()
+    private let session: URLSession
+
+    init(session: URLSession = URLSession(configuration: .ephemeral)) {
+        self.session = session
+    }
 
     var connected: Bool { !token.isEmpty && !needsLogin }
     var busy: Bool { running || refreshing }
-    var api: AutoDL { AutoDL(token: token, subUser: config.subUser) }
+    var api: AutoDL { AutoDL(token: token, subUser: config.subUser, session: session) }
     var targets: [Region] {
         if config.pins.isEmpty { return config.selected(regions) }
         return regions.filter { location in config.pins.contains { $0.regionID == location.id } }
@@ -82,6 +91,7 @@ final class Workspace: ObservableObject {
         if submitting { return "提交中" }
         if refreshing { return "刷新中" }
         if running { return buy ? "抢卡中" : "监控中" }
+        if previewTask != nil { return "查询中" }
         return "待机"
     }
 
@@ -100,11 +110,31 @@ final class Workspace: ObservableObject {
         if events.count > 250 { events.removeLast() }
     }
 
-    func clearResults() {
+    private func clearResults() {
+        cancelPreview()
         snapshots.removeAll()
         history.removeAll()
         rounds = 0
         alerts = Availability()
+    }
+
+    private func cancelPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+    }
+
+    private func previewInventory() {
+        guard connected, !busy, !config.models.isEmpty else { return }
+        previewTask = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                try config.validate(gpus: gpus, locations: regions, buy: false)
+                _ = try await scan(monitoring: false)
+            } catch {
+                if !Task.isCancelled { report(error) }
+            }
+            if !Task.isCancelled { previewTask = nil }
+        }
     }
 
     func loadPrices(_ names: [String]) async throws {
@@ -121,6 +151,8 @@ final class Workspace: ObservableObject {
     }
 
     private func clearWallet() {
+        serverCenter = ServerCenter()
+        if !connected { showingServers = false }
         prices.removeAll()
         walletTask?.cancel()
         walletTask = nil
@@ -180,7 +212,7 @@ final class Workspace: ObservableObject {
         let changed = token != login || config.subUser != updated.subUser || needsLogin
         if updated.push != .none && key.isEmpty { throw Problem("请填写推送密钥，或关闭微信推送。") }
         if !login.isEmpty && (changed || verify) {
-            let service = AutoDL(token: login, subUser: updated.subUser)
+            let service = AutoDL(token: login, subUser: updated.subUser, session: session)
             if regions.isEmpty { regions = try await service.regions() }
             guard let location = regions.first else { throw Problem("无法加载地区，请重新连接。") }
             _ = try await service.inventory(location)
@@ -204,6 +236,7 @@ final class Workspace: ObservableObject {
 
     func refresh() {
         guard !busy else { return }
+        cancelPreview()
         prices.removeAll()
         refreshWallet()
         refreshing = true
@@ -279,7 +312,9 @@ final class Workspace: ObservableObject {
 
     private func scan(monitoring: Bool) async throws -> Int {
         let monitor = Monitor(service: api, config: config, regions: targets, buy: monitoring && buy)
-        let result = try await monitor.scan(onUpdate: { self.snapshots[$0] = $1 }, submitting: {
+        let result = try await monitor.scan(onUpdate: { region, snapshot in
+            if !Task.isCancelled { self.snapshots[region] = snapshot }
+        }, submitting: {
             self.submitting = $0
             self.statusChanged?()
         })

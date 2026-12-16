@@ -5,6 +5,7 @@ private typealias Object = [String: Any]
 private final class Stub: URLProtocol {
     static var replies: [(String, Any)] = []
     static var bodies: [Object] = []
+    static var queries: [String] = []
     static var paths: [String] = []
     static var headers: [String] = []
 
@@ -12,6 +13,7 @@ private final class Stub: URLProtocol {
         precondition(replies.isEmpty, "未完成上一组请求")
         replies = responses
         paths = []
+        queries = []
         bodies = []
         headers = []
     }
@@ -25,7 +27,12 @@ private final class Stub: URLProtocol {
         precondition(!Stub.replies.isEmpty, "意外的额外请求 \(path)")
         let (suffix, response) = Stub.replies.removeFirst()
         precondition(path.hasSuffix(suffix), "预期 \(suffix)，实际 \(path)")
+        if path == "/autopanel/v1/monitor" {
+            precondition(request.value(forHTTPHeaderField: "AutodlAutoPanelToken") == "test/+&")
+            precondition(url.host == "test.region.autodl.com" && request.httpMethod == "GET")
+        }
         Stub.paths.append(path)
+        Stub.queries.append(url.query ?? "")
         Stub.headers.append(request.value(forHTTPHeaderField: "Authorization") ?? "")
         if request.httpMethod == "POST" {
             var data = request.httpBody ?? Data()
@@ -250,6 +257,126 @@ struct MonitorTests {
         }
         do { _ = try await cancelled.value; preconditionFailure("取消无效") } catch is CancellationError {}
         precondition(Stub.replies.isEmpty)
+
+        let active: Object = ["uuid": "active", "name": "训练", "status": "running", "charge_type": "payg",
+                              "snapshot_gpu_alias_name": "RTX 4090", "req_gpu_amount": 2,
+                              "jupyter_domain": "test.region.autodl.com:8443", "jupyter_token": "test/+&"]
+        let stopped: Object = ["uuid": "stopped", "status": "shutdown", "charge_type": "payg",
+                               "snapshot_gpu_alias_name": "RTX 5090", "req_gpu_amount": 1]
+        let summary: Object = ["cpu_usage_percent": 375.0, "mem_usage": 8 << 30, "mem_limit": 32 << 30,
+                               "data_disk_used_size": 0, "data_disk_total_size": 50 << 30]
+        let spec: Object = ["machine_info_snapshot": ["cpu_name":"CPU", "cpu_used": 12, "mem_used": 32 << 30,
+                              "gpu_type":["memory":24 << 30]] as Object, "payg_price": 3100]
+        let detail = ("/instance/snapshot", ok(spec) as Any)
+        let metrics = ("/instance/monitor", ok(["UsageInfo": summary, "cpu_number": 15] as Object) as Any)
+        func list(_ rows: [Object], pages: Int = 1) -> (String, Any) {
+            ("/instance", ok(["list": rows, "max_page": pages] as Object))
+        }
+        let panelEndpoint = "/autopanel/v1/monitor"
+        let now = Int(Date().timeIntervalSince1970)
+        let sampleClock = now - 3
+        let idleGPU = ["i": 0, "u": 0, "m": 512]
+        let busyGPU = ["i": 1, "u": 100, "m": 8192]
+        func panel(_ timestamp: Int, _ cards: [Object]) -> (String, Any) {
+            let info: Object = ["lc": 120, "mem": 32 << 30, "sys_t": 32 << 30, "data_t": 64 << 30]
+            let values: Object = ["g": cards, "c": 300.0, "m": 4096, "sys_u": 1234, "data_u": 7890]
+            let row: Object = ["t": timestamp, "n": values]
+            return (panelEndpoint, ["code": "success", "data": ["sys":info, "nl":[row]] as Object] as Object)
+        }
+        let live = ServerCenter()
+        Stub.load([list([active]), detail, panel(sampleClock, [busyGPU,idleGPU])])
+        await live.reload(service)
+        let sample = live.samples.last!
+        precondition(sample.time == Date(timeIntervalSince1970: Double(sampleClock)))
+        precondition(sample.gpu?.load == 0.5 && sample.gpu?.memoryMiB == 8704)
+        precondition(sample.gpu?.cards.first?.load == 0 && sample.gpu?.cards.last?.load == 1)
+        precondition(sample.cpuLoad(nil) == 0.25 && sample.memory == 4 << 30 && sample.dataUsed == 7890)
+        precondition(Stub.headers.last == "" && Stub.queries.last?.contains("token") == false)
+        Stub.load([list([active]),panel(sampleClock, [busyGPU,idleGPU])])
+        await live.reload(service)
+        precondition(live.samples.count == 1)
+        Stub.load([list([active]),panel(now, [idleGPU])])
+        await live.reload(service)
+        precondition(live.samples.count == 2 && live.samples.last?.gpu == nil && live.samples.last?.memory != nil)
+        precondition(GPUReading([busyGPU], expected: 1)?.load == 1)
+        precondition(GPUReading([idleGPU], expected: 1)?.load == 0)
+        precondition(GPUReading([["i":0,"m":0]], expected: 1) == nil)
+        Stub.load([list([active]),panel(now - 120, [busyGPU,idleGPU]),metrics])
+        await live.reload(service)
+        precondition(live.samples.last?.gpu == nil && live.samples.last?.cpuLoad(nil) == 0.25)
+        print("通过：AutoPanel 同时刻采样、显存单位、多卡平均与汇总、真实零值、缺数、过期数据与基础监控回退。")
+
+        let servers = ServerCenter()
+        let offlinePanel = (panelEndpoint, 503 as Any)
+        Stub.load([list([stopped], pages: 2),list([active], pages: 2),detail,offlinePanel,metrics])
+        await servers.reload(service)
+        precondition(servers.current?.id == "active" && servers.servers.count == 2)
+        precondition(servers.request?.action == .stop && servers.samples.last?.memoryLoad == 0.25)
+        precondition(servers.samples.last?.cpuLoad(12) == 0.25 && servers.specs?.cardMemory == 24 << 30)
+        precondition(servers.samples.last?.dataUsed == 0 && servers.specs?.price == 3100)
+        precondition(servers.panelURL?.host == "test.region.autodl.com")
+        precondition(Server.panelURL(["jupyter_domain": "demo.region.seetacloud.com:8443",
+                                      "jupyter_token": "test"])?.port == 8443)
+        precondition(URLComponents(url: servers.panelURL!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "test/+&")
+        precondition(Stub.paths.allSatisfy { $0.hasPrefix("/api/v1/sub_user/instance") || $0 == panelEndpoint })
+        precondition(Stub.bodies[1]["page_index"] as? Int == 2)
+        precondition(Stub.queries[2] == "instance_uuid=active" && Stub.queries.last == "instance_uuid=active")
+        let shutdown = servers.request!
+        servers.select("stopped")
+        await servers.submit(shutdown, via: service)
+        precondition(Stub.paths.count == 5 && servers.samples.isEmpty && servers.panelURL == nil)
+        Stub.load([list([stopped,active]), detail])
+        await servers.reload(service)
+        let boot = servers.request!
+        precondition(boot.action == .start && boot.explanation.contains("¥3.10"))
+        Stub.load([("/instance/power_on", ok(NSNull()))])
+        await servers.submit(boot, via: service)
+        await servers.submit(boot, via: service)
+        precondition(Stub.bodies.first as? [String:String] == ["instance_uuid": "stopped"] && servers.waiting)
+        var starting = stopped
+        starting["status"] = "starting"
+        Stub.load([list([starting,active]),detail])
+        await servers.reload(service)
+        precondition(servers.request == nil && servers.samples.isEmpty && !servers.waiting)
+        servers.select("active")
+        Stub.load([list([active]), detail, offlinePanel, metrics, ("/instance/power_off", URLError(.timedOut))])
+        await servers.reload(service)
+        await servers.submit(servers.request!, via: service)
+        precondition(servers.waiting && servers.notice?.contains("未确认") == true && servers.request == nil)
+        precondition(Stub.bodies.last as? [String:String] == ["instance_uuid": "active"])
+        Stub.load([list([stopped]),detail,("/instance/power_on",["code":"Error","msg":"当前主机已满租"])])
+        await servers.reload(service)
+        await servers.submit(servers.request!, via: service)
+        precondition(!servers.waiting && servers.notice?.contains("满租") == true && Stub.replies.isEmpty)
+        Stub.load([("/instance", 429)])
+        let delay = await servers.reload(service)
+        precondition(delay == 60 && servers.request == nil)
+        print("通过：实例分页、子账号、配置、CPU / 内存、监控入口、切换实例、开关机参数、过渡状态、重复提交、超时、满租、限流。")
+
+        let workspace = Workspace(session: service.session)
+        let targets = [gpu, "RTX 3090", "RTX 5090"]
+        workspace.gpus = targets.map { GPU(name: $0, gb: $0 == "RTX 5090" ? 32 : 24) }
+        workspace.regions = [west, east]
+        workspace.token = "test-only"
+        workspace.buy = true
+        let emptyStock = ["idle_gpu_num": 0, "total_gpu_num": 8]
+        let allModels = (stock, ok([[gpu: emptyStock, targets[1]: emptyStock,
+                                    targets[2]: ["idle_gpu_num": 1, "total_gpu_num": 8]]]) as Any)
+        Stub.load([allModels, allModels, page([cheap]), page([eligible])])
+        workspace.config.regions = [west.id]
+        workspace.toggleModel(targets[1])
+        workspace.toggleModel(targets[2])
+        workspace.config.regions.insert(east.id)
+        workspace.config.priceText = "1.50"
+        precondition(!workspace.busy)
+        for _ in 0..<100 where workspace.events.isEmpty { try await Task.sleep(for: .milliseconds(30)) }
+        precondition(workspace.snapshots.count == 2 && workspace.idle == 2)
+        precondition(workspace.snapshots.values.allSatisfy { $0.checked == Set(targets) })
+        precondition(workspace.snapshots[west.id]?.candidates[targets[2]]?.id == "first")
+        precondition(workspace.snapshots[east.id]?.candidates.isEmpty == true)
+        precondition(!workspace.running && workspace.rounds == 0 && workspace.note == nil)
+        precondition(Stub.paths.count == 4 && Stub.replies.isEmpty && submittedIDs().isEmpty)
+        print("通过：待机连续切换筛选条件后只查询最终选择的三款型号、两个地区，按限价匹配，不启动监控或下单。")
         print("通过：目录、性能降序、分区时价、地区、账号、余额、代金券、子账号额度、限价、同机多卡、分页、仅提醒、库存恢复提醒、指定机器、订单参数、满租换机、连续三轮租满后继续、下一轮重试、多型号优先级、库存复用、成功即停、超时停单、拒单、限流、登录失效、取消。")
     }
 }

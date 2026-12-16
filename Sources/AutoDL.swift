@@ -1,14 +1,14 @@
 import Foundation
 
-private typealias JSON = [String: Any]
+typealias JSON = [String: Any]
 
-private func integer(_ value: Any?) -> Int? {
+func integer(_ value: Any?) -> Int? {
     if let n = value as? Int { return n }
     if let s = value as? String { return Int(s) }
     return nil
 }
 
-private func string(_ value: Any?) -> String {
+func string(_ value: Any?) -> String {
     if let s = value as? String { return s }
     return (value as? NSNumber)?.stringValue ?? ""
 }
@@ -42,12 +42,14 @@ struct AutoDL {
         self.session = session
     }
 
-    private func call(_ path: String, publicRead: Bool = false, body: JSON? = nil) async throws -> Any {
+    func call(_ path: String, query: [String: String] = [:], publicRead: Bool = false, body: JSON? = nil) async throws -> Any {
         try Task.checkCancellation()
         let prefix = !publicRead && subUser ? "/sub_user" : ""
-        let url = URL(string: "https://www.autodl.com/api/v1" + prefix + path)!
+        var url = URL(string: "https://www.autodl.com/api/v1" + prefix + path)!
+        if !query.isEmpty { url.append(queryItems: query.map { URLQueryItem(name: $0.key, value: $0.value) }) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("https://www.autodl.com/create", forHTTPHeaderField: "Referer")
+        let page = path.hasPrefix("/instance") ? "console/instance/list" : "create"
+        request.setValue("https://www.autodl.com/" + page, forHTTPHeaderField: "Referer")
         request.httpShouldHandleCookies = false
         if !publicRead {
             guard !token.isEmpty else { throw ServiceError.auth }

@@ -26,6 +26,27 @@ struct MainView: View {
     @ObservedObject var model: Workspace
 
     var body: some View {
+        Group {
+            if model.showingServers && model.connected {
+                ServersView(model: model, store: model.serverCenter)
+            } else {
+                inventory
+            }
+        }
+        .frame(minWidth: 960, minHeight: 650)
+        .ignoresSafeArea()
+        .tint(accent)
+        .alert(item: $model.note) { notice in
+            if notice.console {
+                return Alert(title: Text(notice.title), message: Text(notice.detail),
+                             primaryButton: .default(Text("查看控制台")) { NSWorkspace.shared.open(consoleURL) },
+                             secondaryButton: .cancel(Text("关闭")))
+            }
+            return Alert(title: Text(notice.title), message: Text(notice.detail), dismissButton: .default(Text("好")))
+        }
+    }
+
+    private var inventory: some View {
         HStack(spacing: 0) {
             Sidebar(model: model).frame(width: 282).background(.bar)
             Divider()
@@ -39,6 +60,13 @@ struct MainView: View {
                         }.padding(.horizontal, 10).padding(.vertical, 5)
                             .background(.secondary.opacity(0.09), in: Capsule())
                         Spacer()
+                        if model.connected {
+                            Button { model.showingServers = true } label: {
+                                ActionLabel(text: "我的服务器", icon: "server.rack")
+                                    .padding(.horizontal, 12).frame(height: 30)
+                                    .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                            }.buttonStyle(.plain).foregroundStyle(accent).help("查看实例用量与开关机  ⌘2")
+                        }
                         Button { NSWorkspace.shared.open(consoleURL) } label: {
                             ActionLabel(text: "实例控制台", icon: "arrow.up.right.square")
                         }.buttonStyle(.plain).foregroundStyle(.secondary)
@@ -72,9 +100,6 @@ struct MainView: View {
                 }.buttonStyle(.plain)
             }.background(Color(nsColor: .textBackgroundColor))
         }
-        .frame(minWidth: 960, minHeight: 650)
-        .ignoresSafeArea()
-        .tint(accent)
         .sheet(item: $model.panel) { page in
             switch page {
             case .login: SettingsView(model: model, signIn: true)
@@ -90,15 +115,7 @@ struct MainView: View {
             let p = model.config
             let rate = p.price ?? 0
             let image = p.privateImage.trimmed.isEmpty ? p.image : "私有镜像 " + p.privateImage
-            Text("按优先级选择其中一款 · 每台 \(p.count) 张 · \(p.subUser ? "子账号" : "主账号")\n\(p.models.joined(separator: " → "))\n\(model.targets.map(\.name).joined(separator: "、"))\n每卡限价 \(yuan(rate))/时，合计最高报价 \(yuan(rate * p.count))/时\n\(image)\n\n匹配后立即创建 1 台新实例并停止监控。按提交前报价筛选，实际费用以 AutoDL 为准。请在控制台自行关机。")
-        }
-        .alert(item: $model.note) { notice in
-            if notice.console {
-                return Alert(title: Text(notice.title), message: Text(notice.detail),
-                             primaryButton: .default(Text("查看控制台")) { NSWorkspace.shared.open(consoleURL) },
-                             secondaryButton: .cancel(Text("关闭")))
-            }
-            return Alert(title: Text(notice.title), message: Text(notice.detail), dismissButton: .default(Text("好")))
+            Text("按优先级选择其中一款 · 每台 \(p.count) 张 · \(p.subUser ? "子账号" : "主账号")\n\(p.models.joined(separator: " → "))\n\(model.targets.map(\.name).joined(separator: "、"))\n每卡限价 \(yuan(rate))/时，合计最高报价 \(yuan(rate * p.count))/时\n\(image)\n\n匹配后立即创建 1 台新实例并停止监控。按提交前报价筛选，实际费用以 AutoDL 为准。用完请在「我的服务器」关机。")
         }
     }
 }
@@ -325,7 +342,7 @@ private struct ModelPicker: View {
     }
 }
 
-private struct WalletView: View {
+struct WalletView: View {
     @ObservedObject var model: Workspace
 
     var body: some View {
