@@ -5,13 +5,20 @@
 <h1 align="center">GPUHawk for Mac</h1>
 
 <p align="center">
-  AutoDL 显卡库存监控与自动开机 · macOS 14+ · Apple 芯片和 Intel Mac
+  <a href="#安装和登录"><img src="https://img.shields.io/badge/platform-macOS%2014%2B-0078d4" alt="platform: macOS 14+"></a>
+  <a href="https://www.swift.org/"><img src="https://img.shields.io/badge/language-Swift-4377ae" alt="language: Swift"></a>
+  <a href="Sources/Interface.swift"><img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-34c759" alt="UI: SwiftUI + AppKit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-007ec6" alt="license: GPLv3"></a>
+  <a href="https://github.com/WRtidE/GPUHawkMac/releases/latest"><img src="https://img.shields.io/github/v/release/WRtidE/GPUHawkMac?label=release&amp;color=007ec6" alt="最新正式版"></a>
+</p>
+
+<p align="center">
+  AutoDL 显卡库存监控与自动开机 · 支持 Apple 芯片和 Intel Mac
 </p>
 <p align="center">
   <a href="https://github.com/WRtidE/GPUHawkMac/releases/latest/download/GPUHawk-macOS.zip"><strong>下载 Mac 应用</strong></a>
   · <a href="https://github.com/WRtidE/GPUHawkMac/releases">版本记录</a>
   · <a href="#从源码构建">从源码构建</a>
-  · <a href="LICENSE">GPL-3.0</a>
 </p>
 
 GPUHawk 在 Mac 菜单栏里持续查找符合条件的 AutoDL 主机。可以同时盯多款 GPU，按地区、单机卡数和每卡时价筛选。默认只提醒。开启自动开机后，如果刚选中的主机已满租，应用会继续尝试下一台，直到 AutoDL 受理一台实例。
