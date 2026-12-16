@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 private typealias Object = [String: Any]
 
@@ -259,10 +259,67 @@ struct MonitorTests {
         precondition(Stub.replies.isEmpty)
 
         let active: Object = ["uuid": "active", "name": "训练", "status": "running", "charge_type": "payg",
+                              "started_at": ["Time":"2026-01-01T08:00:00+08:00", "Valid":true] as Object,
                               "snapshot_gpu_alias_name": "RTX 4090", "req_gpu_amount": 2,
                               "jupyter_domain": "test.region.autodl.com:8443", "jupyter_token": "test/+&"]
         let stopped: Object = ["uuid": "stopped", "status": "shutdown", "charge_type": "payg",
                                "snapshot_gpu_alias_name": "RTX 5090", "req_gpu_amount": 1]
+        let bootTime = try Date("2026-01-01T00:00:00Z", strategy: .iso8601)
+        let running = try Server(active)
+        precondition(running.uptime(at: bootTime.addingTimeInterval(-1)) == nil)
+        precondition(running.uptime(at: bootTime) == "00:00:00")
+        precondition(running.uptime(at: bootTime.addingTimeInterval(86399)) == "23:59:59")
+        precondition(running.uptime(at: bootTime.addingTimeInterval(86400)) == "1 天 00:00:00")
+        precondition(running.uptime(at: bootTime.addingTimeInterval(176523)) == "2 天 01:02:03")
+        var session = active
+        session["status"] = "shutdown"
+        let poweredOff = try Server(session)
+        precondition(poweredOff.startedAt == nil)
+        session["status"] = "running"
+        session["start_mode"] = "non_gpu"
+        session["started_at"] = ["Time":"2026-01-01T01:00:00Z", "Valid":true] as Object
+        let restarted = try Server(session)
+        precondition(restarted.uptime(at: bootTime.addingTimeInterval(3612)) == "00:00:12")
+        session["created_at"] = "2025-12-01T01:00:00Z"
+        for value in [NSNull(), ["Time":"0001-01-01T00:00:00Z", "Valid":false] as Object,
+                      ["Time":"invalid", "Valid":true] as Object] as [Any] {
+            session["started_at"] = value
+            let missing = try Server(session)
+            precondition(missing.uptime(at: bootTime) == nil)
+        }
+        print("通过：开机时区、跨天运行时长、关机、无卡重启和开机时间缺失。")
+        do {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let clipboard = SSHClipboard(board)
+            var row = active
+            row["ssh_command"] = " ssh -p 2200 root@train.example.org \n"
+            row["root_password"] = " demo!$ +& "
+            let login = try Server(row).ssh!
+            precondition(clipboard.copy(.command, from: login))
+            precondition(board.string(forType: .string) == "ssh -p 2200 root@train.example.org")
+            precondition(clipboard.copy(.link, from: login))
+            precondition(board.string(forType: .string) == "ssh://root@train.example.org:2200")
+            precondition(clipboard.copy(.password, from: login))
+            precondition(board.string(forType: .string) == " demo!$ +& ")
+            precondition(board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+            board.clearContents()
+            board.setString("其他内容", forType: .string)
+            clipboard.clearPassword()
+            precondition(board.string(forType: .string) == "其他内容")
+            let noPassword = SSHLogin(["proxy_host": "demo.example.org", "ssh_port": "2222"])
+            precondition(noPassword.value(.command) == "ssh -p 2222 root@demo.example.org")
+            precondition(!clipboard.copy(.password, from: noPassword))
+            precondition(board.string(forType: .string) == "其他内容")
+            precondition(clipboard.copy(.password, from: login))
+            clipboard.clearPassword()
+            precondition(board.string(forType: .string) == nil)
+            row["status"] = "shutdown"
+            let offline = try Server(row)
+            precondition(offline.ssh == nil)
+            precondition(SSHLogin(["ssh_command":"ssh -p 2200 root@demo.example.org\nother"]).value(.command) == nil)
+            print("通过：SSH 命令、链接、独立复制密码、密码清除、剪贴板替换、关机与字段缺失。")
+        }
         let summary: Object = ["cpu_usage_percent": 375.0, "mem_usage": 8 << 30, "mem_limit": 32 << 30,
                                "data_disk_used_size": 0, "data_disk_total_size": 50 << 30]
         let spec: Object = ["machine_info_snapshot": ["cpu_name":"CPU", "cpu_used": 12, "mem_used": 32 << 30,

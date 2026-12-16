@@ -56,6 +56,7 @@ final class Workspace: ObservableObject {
     @Published var panel: Panel?
     @Published var showingServers = false
     @Published private(set) var serverCenter = ServerCenter()
+    let sshClipboard = SSHClipboard(.general)
     @Published var confirm = false
     @Published var token = ""
     @Published private(set) var wallet: Wallet?

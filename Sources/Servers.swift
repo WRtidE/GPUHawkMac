@@ -8,11 +8,52 @@ enum ServerPower: String {
     var path: String { self == .start ? "/instance/power_on" : "/instance/power_off" }
 }
 
+struct SSHLogin {
+    enum Field { case command, link, password }
+
+    private let command: String?
+    private let link: String?
+    private let password: String?
+
+    init(_ row: JSON) {
+        let raw = string(row["ssh_command"]).trimmed
+        let target: String
+        let port: Int?
+        if let match = raw.wholeMatch(of: #/ssh +\-p *([0-9]+) +([a-zA-Z0-9_-]+@[a-zA-Z0-9.-]+)/#) {
+            port = Int(match.1)
+            target = String(match.2)
+        } else {
+            let host = string(row["proxy_host"]).trimmed
+            port = integer(row["ssh_port"])
+            target = host.wholeMatch(of: #/[a-zA-Z0-9.-]+/#) == nil ? "" : "root@" + host
+        }
+        if !target.isEmpty, let port, (1...65535).contains(port) {
+            command = "ssh -p \(port) \(target)"
+            link = "ssh://\(target):\(port)"
+        } else {
+            command = nil
+            link = nil
+        }
+        let secret = row["root_password"] as? String
+        password = secret?.isEmpty == false ? secret : nil
+    }
+
+    func value(_ field: Field) -> String? {
+        switch field {
+        case .command: return command
+        case .link: return link
+        case .password: return password
+        }
+    }
+}
+
 struct Server: Identifiable {
     let id: String
     let name: String
     let location: String
     let status: String
+    let startedAt: Date?
+    let ssh: SSHLogin?
     let gpu: String
     let cards: Int?
     let withoutGPU: Bool
@@ -24,6 +65,13 @@ struct Server: Identifiable {
         id = string(row["uuid"])
         status = string(row["status"])
         guard !id.isEmpty, !status.isEmpty else { throw ServiceError.format }
+        ssh = status == "running" ? SSHLogin(row) : nil
+        if status == "running", let start = row["started_at"] as? JSON,
+           start["Valid"] as? Bool == true, let time = start["Time"] as? String {
+            startedAt = try? Date(time, strategy: .iso8601)
+        } else {
+            startedAt = nil
+        }
         name = string(row["name"]).trimmed
         location = [string(row["region_name"]), string(row["machine_alias"])].filter { !$0.isEmpty }.joined(separator: " · ")
         gpu = string(row["snapshot_gpu_alias_name"])
@@ -35,6 +83,14 @@ struct Server: Identifiable {
     }
 
     var running: Bool { status == "running" }
+    func uptime(at now: Date) -> String? {
+        guard let startedAt, now >= startedAt else { return nil }
+        let seconds = Int(now.timeIntervalSince(startedAt))
+        let days = seconds / 86400
+        let clock = String(format: "%02d:%02d:%02d", seconds / 3600 % 24, seconds / 60 % 60, seconds % 60)
+        return days > 0 ? "\(days) 天 \(clock)" : clock
+    }
+
     var title: String { name.isEmpty ? (gpu.isEmpty ? "容器实例" : gpu) : name }
     var gpuText: String {
         let hardware = gpu.isEmpty ? "GPU" : gpu

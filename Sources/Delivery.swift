@@ -2,6 +2,39 @@ import AppKit
 import UserNotifications
 import Security
 
+@MainActor
+final class SSHClipboard {
+    private let board: NSPasteboard
+    private var passwordChange: Int?
+
+    init(_ board: NSPasteboard) { self.board = board }
+
+    func copy(_ field: SSHLogin.Field, from login: SSHLogin) -> Bool {
+        guard let value = login.value(field) else { return false }
+        let item = NSPasteboardItem()
+        guard item.setString(value, forType: .string) else { return false }
+        if field == .password {
+            item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        }
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]) else { return false }
+        if field == .password {
+            let change = board.changeCount
+            passwordChange = change
+            Task { [weak self] in
+                try await Task.sleep(for: .seconds(60))
+                if self?.passwordChange == change { self?.clearPassword() }
+            }
+        }
+        return true
+    }
+
+    func clearPassword() {
+        if board.changeCount == passwordChange { board.clearContents() }
+        passwordChange = nil
+    }
+}
+
 enum Keychain {
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,

@@ -87,7 +87,13 @@ struct ServersView: View {
                                     Spacer(minLength: 4)
                                     status(item)
                                 }
-                                Text(item.name.isEmpty ? item.id : item.gpuText).font(.system(size: 12)).lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Text(item.name.isEmpty ? item.id : item.gpuText).font(.system(size: 12)).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if item.startedAt != nil {
+                                        uptime(item, compact: true).font(.caption)
+                                    }
+                                }
                                 Text(item.location.isEmpty ? item.id : item.location).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                             }
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -108,6 +114,19 @@ struct ServersView: View {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(item.statusText).font(.system(size: 11, weight: .medium)).lineLimit(1)
         }.foregroundStyle(color).fixedSize()
+    }
+
+    private func uptime(_ server: Server, compact: Bool = false) -> some View {
+        let lastUpdate = store.failure == nil ? nil : store.updated
+        return TimelineView(.periodic(from: .now, by: 1)) { tick in
+            let duration = server.uptime(at: lastUpdate ?? tick.date) ?? "—"
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                Text(compact ? duration : "已运行 \(duration)").monospacedDigit()
+            }
+        }
+        .foregroundStyle(.secondary).fixedSize()
+        .help(server.startedAt.map { "本次开机 " + $0.formatted(date: .numeric, time: .standard) } ?? "暂无本次开机时间")
     }
 
     private var toolbar: some View {
@@ -133,6 +152,7 @@ struct ServersView: View {
             HStack(spacing: 12) {
                 Text(server.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                 status(server)
+                if server.running { uptime(server).font(.callout) }
                 Spacer(minLength: 4)
                 if store.showingPanel {
                     Button("返回概览") { store.showingPanel = false }
@@ -151,15 +171,10 @@ struct ServersView: View {
                      .disabled(store.request == nil)
                 }
             }
-            HStack(spacing: 9) {
-                Text(server.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                Text(server.location).lineLimit(1)
-                Spacer(minLength: 2)
-                Text(server.billingText)
-                if server.billing == "payg", !server.withoutGPU, let price = store.specs?.price {
-                    Text("\(yuan(price))/时").fontWeight(.medium).foregroundStyle(.primary)
-                }
-            }.font(.system(size: 12)).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                connectionRow(server, compact: false)
+                connectionRow(server, compact: true)
+            }
             if let notice = store.notice {
                 HStack {
                     Text(notice).fixedSize(horizontal: false, vertical: true)
@@ -170,6 +185,24 @@ struct ServersView: View {
             if let issue = store.detailIssue { Text(issue).font(.caption).foregroundStyle(.orange) }
         }
         .padding(17).background(accent.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func connectionRow(_ server: Server, compact: Bool) -> some View {
+        HStack(spacing: 9) {
+            Text(server.id).font(.system(.caption, design: .monospaced)).fixedSize().textSelection(.enabled)
+            Text(server.location).lineLimit(1).help(server.location)
+            Spacer(minLength: 2)
+            if let ssh = server.ssh {
+                SSHButtons(login: ssh, clipboard: model.sshClipboard, compact: compact)
+                    .id(server.id)
+                    .disabled(store.waiting || store.submitting || store.failure != nil)
+                Spacer(minLength: 2)
+            }
+            Text(server.billingText).fixedSize()
+            if server.billing == "payg", !server.withoutGPU, let price = store.specs?.price {
+                Text("\(yuan(price))/时").fontWeight(.medium).foregroundStyle(.primary).fixedSize()
+            }
+        }.font(.system(size: 12)).foregroundStyle(.secondary)
     }
 
     private func overview(_ server: Server) -> some View {
@@ -283,6 +316,52 @@ struct ServersView: View {
 }
 
 private let gpuTint = Color(red: 0.58, green: 0.29, blue: 0.88)
+
+private struct SSHButtons: View {
+    let login: SSHLogin
+    let clipboard: SSHClipboard
+    let compact: Bool
+    @State private var feedback: SSHLogin.Field?
+    @State private var success = false
+
+    var body: some View {
+        HStack(spacing: compact ? 10 : 13) {
+            button(.command, compact ? "SSH 命令" : "复制 SSH 命令", "terminal", "复制可在终端执行的 SSH 命令")
+            button(.link, compact ? "链接" : "复制链接", "link", "复制 ssh:// 链接，供 SSH 客户端使用")
+            button(.password, compact ? "密码" : "复制密码", "key", "复制 SSH 密码到本机，60 秒后自动清除")
+        }
+        .fixedSize()
+        .buttonStyle(.plain)
+        .task(id: feedback) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            feedback = nil
+        }
+    }
+
+    private func button(_ field: SSHLogin.Field, _ title: String, _ icon: String, _ hint: String) -> some View {
+        let available = login.value(field) != nil
+        return Button {
+            success = clipboard.copy(field, from: login)
+            feedback = field
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(title)
+            }
+            .opacity(feedback == field ? 0 : 1)
+            .overlay {
+                if feedback == field {
+                    Text(success ? "已复制" : "失败").foregroundStyle(success ? mint : .red).fixedSize()
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .disabled(!available)
+        .foregroundStyle(available ? accent : .secondary)
+        .help(available ? hint : "AutoDL 暂未提供此项，请刷新实例或查看控制台")
+    }
+}
 
 private struct LoadHistory: View {
     let points: [ResourceUsage]
