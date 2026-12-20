@@ -60,6 +60,7 @@ final class Workspace: ObservableObject {
     @Published var confirm = false
     @Published var token = ""
     @Published private(set) var wallet: Wallet?
+    @Published private(set) var spending: DailySpending?
     @Published private(set) var walletLoading = false
     @Published private(set) var walletError: String?
     private var walletTask: Task<Void, Never>?
@@ -158,9 +159,15 @@ final class Workspace: ObservableObject {
         walletTask?.cancel()
         walletTask = nil
         wallet = nil
+        spending = nil
         walletError = nil
         walletLoading = false
         statusChanged?()
+    }
+
+    var spendingText: String {
+        if let amount = spending?.amount(on: Date()) { return yuan(amount) }
+        return walletLoading ? "查询中" : "暂不可用"
     }
 
     func refreshWallet() {
@@ -169,19 +176,31 @@ final class Workspace: ObservableObject {
         walletTask = Task {
             while !Task.isCancelled {
                 walletLoading = true
+                let service = api
+                let day = DailySpending.day(at: Date())
+                if let previous = spending, previous.day != day {
+                    spending = nil
+                    statusChanged?()
+                }
                 do {
-                    let result = try await api.wallet()
+                    let result = try await service.wallet()
                     guard !Task.isCancelled else { return }
                     wallet = result
                     walletError = nil
+                    let daily = try? await service.spending(on: day)
+                    guard !Task.isCancelled else { return }
+                    spending = daily
                 } catch {
                     guard !Task.isCancelled else { return }
                     wallet = nil
+                    spending = nil
                     walletError = error.localizedDescription
                 }
                 walletLoading = false
                 statusChanged?()
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                let now = Date()
+                if day != DailySpending.day(at: now) { continue }
+                do { try await Task.sleep(for: .seconds(DailySpending.refreshDelay(from: now))) } catch { return }
             }
         }
     }

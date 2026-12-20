@@ -117,6 +117,35 @@ struct MonitorTests {
         do { _ = try await main.wallet(); preconditionFailure("未识别余额权限错误") }
         catch ServiceError.auth {}
         precondition(Stub.bodies.isEmpty && Stub.headers == ["main-test", "main-test", "test-only", "test-only", "main-test", "main-test"])
+        let midnight = try Date("2026-01-01T16:00:00Z", strategy: .iso8601)
+        let before = midnight.addingTimeInterval(-8)
+        let day = DailySpending.day(at: before)
+        precondition(day == "2026-01-01" && DailySpending.day(at: midnight) == "2026-01-02")
+        precondition(DailySpending.refreshDelay(from: before) == 8 && DailySpending.refreshDelay(from: midnight) == 60)
+        let daily = "/bill/list"
+        let first: Object = ["uuid":"a", "created_at":"2025-12-31T16:00:00Z", "bill_type":"charge", "asset":"3105"]
+        let second: Object = ["uuid":"b", "created_at":day + "T12:05:00+08:00", "bill_type":"charge", "asset":240]
+        func bills(_ rows: [Object], pages: Int = 1) -> (String,Any) {
+            (daily, ok(["list": rows, "max_page": pages] as Object))
+        }
+        Stub.load([bills([first, ["bill_type":"refund","asset":850], ["bill_type":"recharge","asset":9000]]),
+                   bills([second], pages:2), bills([second, first], pages:2),
+                   ("/sub_user" + daily, ok(["list": NSNull(), "max_page":0] as Object))])
+        let spending = try await main.spending(on: day)
+        precondition(spending.amount(on: before) == 3105 && spending.amount(on: midnight) == nil)
+        let refreshed = try await main.spending(on: day)
+        precondition(refreshed.amount == 3345 && integer(Stub.bodies.last?["page_index"]) == 2)
+        let noCharges = try await service.spending(on: day)
+        precondition(noCharges.amount == 0)
+        precondition(Stub.bodies.allSatisfy { string($0["date_from"]) == day && string($0["date_to"]) == day &&
+            string($0["bill_type"]) == "charge" })
+        Stub.load([bills([["bill_type":"charge","created_at":day+"T00:00:00Z"]]),
+                   bills([["bill_type":"charge","created_at":"2025-12-31T00:00:00Z","asset":300]]),
+                   bills([first],pages:2), bills([],pages:2)])
+        for _ in 0..<3 {
+            do { _ = try await main.spending(on: day); preconditionFailure("显示了错误或不完整的账单") }
+            catch ServiceError.format {}
+        }
         let west = regions[0]
         let east = Region(id: "east", name: "B", signs: ["east"])
         Stub.load([page([machine("idle", 4, 2400), machine("rented", 0, 1799), machine("unknown", 0, nil)]), page([])])
@@ -433,6 +462,13 @@ struct MonitorTests {
         precondition(workspace.snapshots[east.id]?.candidates.isEmpty == true)
         precondition(!workspace.running && workspace.rounds == 0 && workspace.note == nil)
         precondition(Stub.paths.count == 4 && Stub.replies.isEmpty && submittedIDs().isEmpty)
+        Stub.load([("/wallet", ok(["assets": 12345])), (daily, 403)])
+        workspace.refreshWallet()
+        for _ in 0..<100 where workspace.wallet == nil || workspace.walletLoading {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(Stub.replies.isEmpty && workspace.wallet?.assets == 12345 && workspace.spendingText == "暂不可用")
+        print("通过：北京时间跨日、消费与退款、子账号零消费、账单缺失与账单无权限时保留余额。")
         print("通过：待机连续切换筛选条件后只查询最终选择的三款型号、两个地区，按限价匹配，不启动监控或下单。")
         print("通过：目录、性能降序、分区时价、地区、账号、余额、代金券、子账号额度、限价、同机多卡、分页、仅提醒、库存恢复提醒、指定机器、订单参数、满租换机、连续三轮租满后继续、下一轮重试、多型号优先级、库存复用、成功即停、超时停单、拒单、限流、登录失效、取消。")
     }

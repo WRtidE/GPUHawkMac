@@ -361,9 +361,19 @@ struct WalletView: View {
                 Button { model.refreshWallet() } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .medium))
                         .frame(width: 18, height: 18)
-                }.buttonStyle(.plain).disabled(model.walletLoading).help("刷新余额")
+                }.buttonStyle(.plain).disabled(model.walletLoading).help("刷新余额和今日花费")
             }
             if let wallet = model.wallet {
+                HStack(spacing: 7) {
+                    Image(systemName: "calendar").foregroundStyle(accent)
+                    Text("今日花费")
+                    Spacer(minLength: 2)
+                    Text(model.spendingText).fontWeight(.semibold).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .padding(.trailing, 25)
+                }
+                .font(.system(size: 12))
+                .help("按北京时间统计今天已入账的消费。充值和退款不计入，账单可能有延迟。")
                 HStack {
                     if let voucher = wallet.vouchers { Text("代金券 \(yuan(voucher))") }
                     Spacer()

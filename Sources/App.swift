@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         menu.addItem(withTitle: status, action: #selector(show), keyEquivalent: "").target = self
         if let wallet = model.wallet {
             menu.addItem(withTitle: "\(wallet.label)  \(yuan(wallet.assets))", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "今日花费  \(model.spendingText)", action: nil, keyEquivalent: "")
         }
         if model.running && !model.submitting {
             menu.addItem(withTitle: "停止监控", action: #selector(stop), keyEquivalent: "").target = self

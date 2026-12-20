@@ -87,6 +87,36 @@ struct AutoDL {
         return Wallet(label: label, assets: assets, vouchers: subUser ? nil : integer(data["voucher_balance"]))
     }
 
+    func spending(on day: String) async throws -> DailySpending {
+        // 日结汇总可能滞后，按交易时间累计当天已入账的消费。
+        var page = 1
+        var total = 0
+        var seen = Set<String>()
+        while true {
+            let payload: JSON = ["bill_type": "charge", "date_from": day, "date_to": day,
+                                 "order_uuid": "", "sub_name": "", "page_index": page, "page_size": 100]
+            guard let data = try await call("/bill/list", body: payload) as? JSON,
+                  let last = integer(data["max_page"]) else { throw ServiceError.format }
+            if page == 1, last == 0, data["list"] is NSNull { break }
+            guard let rows = data["list"] as? [JSON], !rows.isEmpty || (page == 1 && last <= 1)
+            else { throw ServiceError.format }
+            for row in rows {
+                guard let type = row["bill_type"] as? String else { throw ServiceError.format }
+                guard type == "charge" else { continue }
+                guard let timestamp = row["created_at"] as? String,
+                      let date = try? Date(timestamp, strategy: .iso8601),
+                      DailySpending.day(at: date) == day,
+                      let amount = integer(row["asset"]), amount >= 0 else { throw ServiceError.format }
+                let id = string(row["uuid"])
+                if !id.isEmpty && !seen.insert(id).inserted { continue }
+                total += amount
+            }
+            if page >= last { break }
+            page += 1
+        }
+        return DailySpending(day: day, amount: total)
+    }
+
     func catalog() async throws -> [GPU] {
         guard let records = try await call("/machine/gpu_type", publicRead: true) as? [JSON] else { throw ServiceError.format }
         var seen = Set<String>()

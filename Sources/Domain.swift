@@ -56,6 +56,30 @@ struct Wallet {
     let updated = Date()
 }
 
+struct DailySpending {
+    let day: String
+    let amount: Int
+
+    private static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return calendar
+    }()
+
+    static func day(at date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day())
+    }
+
+    static func refreshDelay(from date: Date) -> TimeInterval {
+        let midnight = calendar.dateInterval(of: .day, for: date)!.end
+        return min(60, midnight.timeIntervalSince(date))
+    }
+
+    func amount(on date: Date) -> Int? {
+        day == Self.day(at: date) ? amount : nil
+    }
+}
+
 struct Machine: Identifiable, Equatable {
     let id: String
     let alias: String
