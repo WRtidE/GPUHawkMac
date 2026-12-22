@@ -291,7 +291,7 @@ struct MonitorTests {
                               "started_at": ["Time":"2026-01-01T08:00:00+08:00", "Valid":true] as Object,
                               "snapshot_gpu_alias_name": "RTX 4090", "req_gpu_amount": 2,
                               "jupyter_domain": "test.region.autodl.com:8443", "jupyter_token": "test/+&"]
-        let stopped: Object = ["uuid": "stopped", "status": "shutdown", "charge_type": "payg",
+        let stopped: Object = ["uuid": "stopped", "status": "shutdown", "gpu_idle_num": 1, "charge_type": "payg",
                                "snapshot_gpu_alias_name": "RTX 5090", "req_gpu_amount": 1]
         let bootTime = try Date("2026-01-01T00:00:00Z", strategy: .iso8601)
         let running = try Server(active)
@@ -415,10 +415,42 @@ struct MonitorTests {
         await servers.reload(service)
         let boot = servers.request!
         precondition(boot.action == .start && boot.explanation.contains("¥3.10"))
-        Stub.load([("/instance/power_on", ok(NSNull()))])
+        var fullHost = stopped
+        fullHost["gpu_idle_num"] = 0
+        var multiCardHost = stopped
+        multiCardHost["req_gpu_amount"] = 2
+        var unknown = stopped
+        unknown.removeValue(forKey: "gpu_idle_num")
+        for row in [fullHost, multiCardHost, unknown] {
+            Stub.load([list([row]), detail])
+            await servers.reload(service)
+            precondition(servers.request == nil)
+            precondition(servers.current?.availability == (row["gpu_idle_num"] == nil ? .unknown : .insufficient))
+        }
+        multiCardHost["gpu_idle_num"] = 2
+        let exact = try Server(multiCardHost)
+        precondition(exact.availability == .sufficient)
+        var reserved = fullHost
+        reserved["charge_type"] = "prepay"
+        reserved["expired_at"] = ["Valid": true, "Time": "2099-01-01T00:00:00Z"]
+        let prepaid = try Server(reserved)
+        precondition(prepaid.availability == .sufficient)
+        reserved["expired_at"] = ["Valid": true, "Time": "2020-01-01T00:00:00Z"]
+        let expired = try Server(reserved)
+        precondition(expired.availability == .insufficient)
+        Stub.load([list([stopped]), detail, list([fullHost])])
+        await servers.reload(service)
+        await servers.submit(boot, via: service)
+        precondition(Stub.paths.count == 3 && servers.request == nil && !servers.waiting && servers.notice?.contains("不足") == true)
+        Stub.load([list([stopped]), detail, ("/instance", URLError(.timedOut))])
+        await servers.reload(service)
+        await servers.submit(boot, via: service)
+        precondition(Stub.paths.count == 3 && servers.failure != nil && !servers.waiting && servers.request == nil)
+        Stub.load([list([stopped]), detail, list([stopped]), ("/instance/power_on", ok(NSNull()))])
+        await servers.reload(service)
         await servers.submit(boot, via: service)
         await servers.submit(boot, via: service)
-        precondition(Stub.bodies.first as? [String:String] == ["instance_uuid": "stopped"] && servers.waiting)
+        precondition(Stub.bodies.last as? [String:String] == ["instance_uuid": "stopped"] && servers.waiting)
         var starting = stopped
         starting["status"] = "starting"
         Stub.load([list([starting,active]),detail])
@@ -430,7 +462,7 @@ struct MonitorTests {
         await servers.submit(servers.request!, via: service)
         precondition(servers.waiting && servers.notice?.contains("未确认") == true && servers.request == nil)
         precondition(Stub.bodies.last as? [String:String] == ["instance_uuid": "active"])
-        Stub.load([list([stopped]),detail,("/instance/power_on",["code":"Error","msg":"当前主机已满租"])])
+        Stub.load([list([stopped]),detail,list([stopped]),("/instance/power_on",["code":"Error","msg":"当前主机已满租"])])
         await servers.reload(service)
         await servers.submit(servers.request!, via: service)
         precondition(!servers.waiting && servers.notice?.contains("满租") == true && Stub.replies.isEmpty)
@@ -438,6 +470,41 @@ struct MonitorTests {
         let delay = await servers.reload(service)
         precondition(delay == 60 && servers.request == nil)
         print("通过：实例分页、子账号、配置、CPU / 内存、监控入口、切换实例、开关机参数、过渡状态、重复提交、超时、满租、限流。")
+
+        let original = ServerCenter()
+        Stub.load([list([fullHost]), detail])
+        await original.reload(service)
+        let watch = original.waitRequest!
+        original.leave()
+        var otherInstance = stopped
+        otherInstance["uuid"] = "otherInstance"
+        Stub.load([list([otherInstance, fullHost]), list([unknown])])
+        for _ in 0..<2 {
+            let accepted = try await original.tryOriginal(watch, via: service)
+            precondition(!accepted)
+        }
+        var moved = stopped
+        moved["machine_id"] = "otherInstance-host"
+        var repriced = spec
+        repriced["payg_price"] = 4200
+        Stub.load([list([otherInstance]), list([moved]), list([starting]), list([stopped]), ("/instance/snapshot", ok(repriced))])
+        for _ in 0..<4 {
+            do {
+                _ = try await original.tryOriginal(watch, via: service)
+                preconditionFailure("原机或报价变化必须停止")
+            } catch is Problem {}
+        }
+        Stub.load([list([stopped]), detail, ("/instance/power_on", ["code":"Error","msg":"当前主机已满租"]),
+                   list([otherInstance, stopped]), detail, ("/instance/power_on", ok(NSNull()))])
+        let lost = try await original.tryOriginal(watch, via: service)
+        let bootAccepted = try await original.tryOriginal(watch, via: service)
+        precondition(!lost && bootAccepted && Stub.bodies.last as? [String:String] == ["instance_uuid":"stopped"])
+        Stub.load([list([stopped]), detail, ("/instance/power_on", URLError(.timedOut))])
+        do {
+            _ = try await ServerCenter().tryOriginal(watch, via: service)
+            preconditionFailure("提交超时不能自动重试")
+        } catch let error as Problem { precondition(error.localizedDescription.contains("未确认")) }
+        print("通过：只等原机、切换页面、余量未知、主机变化、报价变化、满租继续等待、提交超时停止。")
 
         let workspace = Workspace(session: service.session)
         let targets = [gpu, "RTX 3090", "RTX 5090"]

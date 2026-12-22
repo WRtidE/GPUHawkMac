@@ -21,6 +21,14 @@ struct ServersView: View {
             Divider()
             VStack(alignment: .leading, spacing: 18) {
                 toolbar
+                if let target = model.original {
+                    HStack {
+                        Image(systemName: "timer")
+                        Text("等待原机 · " + target.server.title + " · " + target.server.location).lineLimit(1)
+                        Spacer()
+                        Button("停止等待") { model.stop() }.disabled(store.submitting)
+                    }.foregroundStyle(accent)
+                }
                 if let error = store.failure {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -45,12 +53,26 @@ struct ServersView: View {
         .task(id: store.revision) { await store.observe(model.api) }
         .onChange(of: store.selection) { _, _ in cursor = nil }
         .onDisappear { store.leave() }
-        .alert(item: $confirmation) { item in
-            Alert(title: Text(item.action == .start ? "确认启动已有实例？" : "确认关机并中断当前任务？"),
-                  message: Text(item.explanation),
-                  primaryButton: .destructive(Text("确认" + item.action.rawValue)) {
-                      Task { await store.submit(item, via: model.api) }
-                  }, secondaryButton: .cancel(Text("取消")))
+        .sheet(item: $confirmation) { item in
+            VStack(alignment: .leading, spacing: 16) {
+                Text(item.waitForGPU ? "只等这台实例，有卡自动开机？" :
+                     item.action == .start ? "确认启动已有实例？" : "确认关机并中断当前任务？")
+                    .font(.title3.bold())
+                Text(item.explanation).fixedSize(horizontal: false, vertical: true)
+                if item.waitForGPU {
+                    Text("每 5 秒检查原主机，卡够后自动开机。满租继续等，不另租。可随时停止等待，退出应用也会停止。")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("取消") { confirmation = nil }.keyboardShortcut(.cancelAction)
+                    Button(item.waitForGPU ? "确认等待并自动开机" : "确认" + item.action.rawValue) {
+                        confirmation = nil
+                        if item.waitForGPU { model.start(original: item) }
+                        else { Task { await store.submit(item, via: model.api) } }
+                    }.buttonStyle(.borderedProminent).tint(item.action == .stop ? .red : accent)
+                }
+            }.padding(24).frame(width: 430)
         }
     }
 
@@ -90,7 +112,9 @@ struct ServersView: View {
                                 HStack(spacing: 4) {
                                     Text(item.name.isEmpty ? item.id : item.gpuText).font(.system(size: 12)).lineLimit(1)
                                     Spacer(minLength: 0)
-                                    if item.startedAt != nil {
+                                    if item.action == .start {
+                                        availabilityLabel(item)
+                                    } else if item.startedAt != nil {
                                         uptime(item, compact: true).font(.caption)
                                     }
                                 }
@@ -106,6 +130,12 @@ struct ServersView: View {
             }
             WalletView(model: model)
         }.padding(.horizontal, 18).padding(.top, 45).padding(.bottom, 20)
+    }
+
+    private func availabilityLabel(_ server: Server) -> some View {
+        let state: Server.Availability = store.failure == nil ? server.availability : .unknown
+        return Text(state.rawValue).font(.caption.weight(.medium)).fixedSize()
+            .foregroundStyle(state == .sufficient ? mint : Color.orange)
     }
 
     private func status(_ item: Server) -> some View {
@@ -168,12 +198,34 @@ struct ServersView: View {
                     Button { confirmation = store.request } label: {
                         Label(action.rawValue, systemImage: "power").padding(.horizontal, 5)
                     }.buttonStyle(.borderedProminent).tint(action == .start ? accent : .red)
-                     .disabled(store.request == nil)
+                     .disabled(store.request == nil || model.original?.id == server.id)
                 }
             }
             ViewThatFits(in: .horizontal) {
                 connectionRow(server, compact: false)
                 connectionRow(server, compact: true)
+            }
+            if server.action == .start {
+                HStack(spacing: 8) {
+                    availabilityLabel(server)
+                    if store.failure != nil || server.availability == .unknown {
+                        Text("等待原主机更新余量，暂不可开机")
+                    } else if let until = server.reservedUntil, until > Date() {
+                        Text("包时实例已预留 GPU")
+                    } else if let idle = server.idleCards, let required = server.cards {
+                        Text("原主机空闲 \(idle) 张 · 需要 \(required) 张")
+                    }
+                    if server.availability != .sufficient && model.original == nil {
+                        Spacer()
+                        if model.running {
+                            Text("请先停止库存监控")
+                        } else {
+                            Button("有卡自动开机") { confirmation = store.waitRequest }
+                                .disabled(store.waitRequest == nil || model.busy)
+                                .help("只等这台原实例，需先读取配置和报价")
+                        }
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
             }
             if let notice = store.notice {
                 HStack {

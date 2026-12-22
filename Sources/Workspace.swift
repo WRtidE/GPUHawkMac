@@ -47,6 +47,7 @@ final class Workspace: ObservableObject {
     @Published var history: [Int] = []
     @Published var rounds = 0
     @Published private(set) var prices: [String: (value: Int?, date: Date)] = [:]
+    @Published private(set) var original: PowerRequest?
     @Published var running = false
     @Published var refreshing = false
     @Published private var previewTask: Task<Void, Never>?
@@ -92,6 +93,7 @@ final class Workspace: ObservableObject {
     var status: String {
         if submitting { return "提交中" }
         if refreshing { return "刷新中" }
+        if original != nil { return "等原机" }
         if running { return buy ? "抢卡中" : "监控中" }
         if previewTask != nil { return "查询中" }
         return "待机"
@@ -153,6 +155,7 @@ final class Workspace: ObservableObject {
     }
 
     private func clearWallet() {
+        if original != nil { stop() }
         serverCenter = ServerCenter()
         if !connected { showingServers = false }
         prices.removeAll()
@@ -261,7 +264,7 @@ final class Workspace: ObservableObject {
         refreshWallet()
         refreshing = true
         Task {
-            defer { refreshing = false }
+            defer { refreshing = false; statusChanged?() }
             do {
                 async let models = api.catalog()
                 async let locations = api.regions()
@@ -284,12 +287,27 @@ final class Workspace: ObservableObject {
         } catch { note = Notice(title: "请检查监控条件", detail: error.localizedDescription) }
     }
 
-    func start() {
+    func start(original target: PowerRequest? = nil) {
         guard !busy, connected else { return }
-        clearResults()
+        if let target {
+            guard let live = serverCenter.waitRequest, target.waitForGPU,
+                  target.matches(live.server), target.price == live.price else {
+                serverCenter.notice = "实例余量、配置或报价已变化，请重新确认。"
+                return
+            }
+            original = live
+            serverCenter.notice = nil
+            cancelPreview()
+        } else {
+            clearResults()
+        }
         running = true
         statusChanged?()
-        log("\(buy ? "开始自动开机" : "开始监控") · \(config.models.joined(separator: "、")) × \(config.count) · \(targets.count) 个地区")
+        if let target {
+            log("等待原主机 · \(target.server.gpuText) · 每 5 秒检查一次")
+        } else {
+            log("\(buy ? "开始自动开机" : "开始监控") · \(config.models.joined(separator: "、")) × \(config.count) · \(targets.count) 个地区")
+        }
         if config.keepAwake {
             activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                               reason: "GPUHawk 正在监控 AutoDL 库存")
@@ -304,6 +322,7 @@ final class Workspace: ObservableObject {
             defer {
                 if let activity { ProcessInfo.processInfo.endActivity(activity) }
                 activity = nil
+                original = nil
                 running = false
                 next = nil
                 job = nil
@@ -311,7 +330,12 @@ final class Workspace: ObservableObject {
             }
             while !Task.isCancelled {
                 do {
-                    let seconds = try await scan(monitoring: true)
+                    let seconds: Int
+                    if let target {
+                        seconds = try await waitForOriginal(target)
+                    } else {
+                        seconds = try await scan(monitoring: true)
+                    }
                     guard seconds > 0 else { return }
                     next = Date().addingTimeInterval(Double(seconds))
                     try await Task.sleep(for: .seconds(seconds))
@@ -324,8 +348,28 @@ final class Workspace: ObservableObject {
         }
     }
 
+    private func waitForOriginal(_ target: PowerRequest) async throws -> Int {
+        let result: Notice
+        do {
+            guard try await serverCenter.tryOriginal(target, via: api) else { return 5 }
+            result = Notice(title: "AutoDL 已受理原实例开机", detail: "已停止等待，请在「我的服务器」查看启动状态。", console: true)
+        } catch ServiceError.throttled {
+            return 60
+        } catch is URLError {
+            return 5
+        } catch ServiceError.auth {
+            throw ServiceError.auth
+        } catch {
+            try Task.checkCancellation()
+            result = Notice(title: "已停止等待原主机", detail: error.localizedDescription, console: true)
+        }
+        note = result
+        notify(result)
+        return 0
+    }
+
     func stop() {
-        guard running, !submitting else { return }
+        guard running, !submitting, original == nil || !serverCenter.submitting else { return }
         job?.cancel()
         log("监控已停止")
     }

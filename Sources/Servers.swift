@@ -51,11 +51,14 @@ struct Server: Identifiable {
     let id: String
     let name: String
     let location: String
+    let machineID: String
     let status: String
     let startedAt: Date?
     let ssh: SSHLogin?
     let gpu: String
     let cards: Int?
+    let idleCards: Int?
+    let reservedUntil: Date?
     let withoutGPU: Bool
     let billing: String
     let usage: ResourceUsage?
@@ -73,13 +76,34 @@ struct Server: Identifiable {
             startedAt = nil
         }
         name = string(row["name"]).trimmed
+        machineID = string(row["machine_id"])
         location = [string(row["region_name"]), string(row["machine_alias"])].filter { !$0.isEmpty }.joined(separator: " · ")
         gpu = string(row["snapshot_gpu_alias_name"])
         cards = integer(row["req_gpu_amount"])
+        idleCards = integer(row["gpu_idle_num"]).flatMap { $0 >= 0 ? $0 : nil }
+        if row["charge_type"] as? String == "prepay", let expiry = row["expired_at"] as? JSON,
+           expiry["Valid"] as? Bool == true, let time = expiry["Time"] as? String {
+            reservedUntil = try? Date(time, strategy: .iso8601)
+        } else {
+            reservedUntil = nil
+        }
         withoutGPU = string(row["start_mode"]) == "non_gpu" && ["running", "starting"].contains(status)
         billing = string(row["charge_type"])
         usage = ResourceUsage(row["usage_info"] as? JSON)
         panel = Self.panelURL(row)
+    }
+
+    enum Availability: String {
+        case sufficient = "GPU 充足"
+        case insufficient = "GPU 不足"
+        case unknown = "GPU 余量未知"
+    }
+
+    var availability: Availability {
+        guard let cards, cards > 0 else { return .unknown }
+        if let reservedUntil, reservedUntil > Date() { return .sufficient }
+        guard let idleCards else { return .unknown }
+        return idleCards >= cards ? .sufficient : .insufficient
     }
 
     var running: Bool { status == "running" }
@@ -287,7 +311,7 @@ extension AutoDL {
     }
 
     func power(_ action: ServerPower, for server: Server) async throws {
-        guard server.action == action else { throw Problem("实例状态已变化，请刷新后重试。") }
+        guard server.action == action, action != .start || server.availability == .sufficient else { throw Problem("实例状态已变化，请刷新后重试。") }
         _ = try await call(action.path, body: ["instance_uuid": server.id])
     }
 }
@@ -297,6 +321,13 @@ struct PowerRequest: Identifiable {
     let action: ServerPower
     let price: Int?
     var id: String { server.id }
+    var waitForGPU = false
+
+    func matches(_ item: Server) -> Bool {
+        item.id == id && item.status == server.status && item.gpuText == server.gpuText &&
+        item.machineID == server.machineID && item.location == server.location && item.billing == server.billing
+    }
+
     var explanation: String {
         let target = "\(server.title) · \(server.id)\n\(server.location) · \(server.gpuText)\n\n"
         if action == .stop {
@@ -332,8 +363,47 @@ final class ServerCenter: ObservableObject {
     var panelURL: URL? { current?.running == true ? (current?.panel ?? specs?.panel) : nil }
     var request: PowerRequest? {
         guard let server = current, let action = server.action, !waiting, !submitting, failure == nil else { return nil }
-        if action == .start && specs == nil && detailIssue == nil { return nil }
+        if action == .start && (server.availability != .sufficient || (specs == nil && detailIssue == nil)) { return nil }
         return PowerRequest(server: server, action: action, price: specs?.price)
+    }
+
+    var waitRequest: PowerRequest? {
+        guard let server = current, server.action == .start, server.availability != .sufficient,
+              !waiting, !submitting, failure == nil, let specs, (server.cards ?? 0) > 0,
+              !server.gpu.isEmpty, !server.billing.isEmpty, server.billing != "payg" || specs.price != nil else { return nil }
+        return PowerRequest(server: server, action: .start, price: specs.price, waitForGPU: true)
+    }
+
+    // 只查询和启动确认过的原实例，不依赖当前选中的行。
+    func tryOriginal(_ target: PowerRequest, via api: AutoDL) async throws -> Bool {
+        guard target.waitForGPU, target.action == .start, target.server.action == .start,
+              let fresh = try await api.instances().first(where: { $0.id == target.id }),
+              target.matches(fresh) else {
+            throw Problem("原实例已消失，或状态、主机、配置已变化。")
+        }
+        guard fresh.availability == .sufficient else { return false }
+        if fresh.billing == "payg" {
+            guard let price = target.price, try await api.specs(target.id).price == price else {
+                throw Problem("原实例报价已变化或无法核实，请重新确认。")
+            }
+        }
+        try Task.checkCancellation()
+        guard !submitting, pending[target.id] == nil else { return false }
+        submitting = true
+        defer { submitting = false; refresh() }
+        do {
+            try await api.power(.start, for: fresh)
+        } catch ServiceError.refused(let reason) {
+            if isGPUShortage(reason) { return false }
+            throw ServiceError.refused(reason)
+        } catch ServiceError.auth {
+            throw ServiceError.auth
+        } catch {
+            pending[target.id] = (fresh.status, Date().addingTimeInterval(30))
+            throw Problem("开机结果未确认，请在控制台核实。不会重复提交。")
+        }
+        pending[target.id] = (fresh.status, Date().addingTimeInterval(30))
+        return true
     }
 
     func select(_ id: String) {
@@ -449,8 +519,29 @@ final class ServerCenter: ObservableObject {
         refresh()
         defer { submitting = false; refresh() }
         let operation = live.action.rawValue
+        var target = live.server
+        if live.action == .start {
+            let latest: [Server]
+            do {
+                latest = try await api.instances()
+            } catch {
+                failure = "无法核实 GPU 余量，未提交开机。"
+                return
+            }
+            guard let fresh = latest.first(where: { $0.id == live.id }), current?.id == live.id,
+                  live.matches(fresh) else {
+                notice = "实例状态或配置已变化，未提交开机。"
+                return
+            }
+            guard fresh.availability == .sufficient else {
+                servers = latest
+                notice = "确认时原主机\(fresh.availability.rawValue)，未提交开机。"
+                return
+            }
+            target = fresh
+        }
         do {
-            try await api.power(live.action, for: live.server)
+            try await api.power(live.action, for: target)
             notice = nil
         } catch ServiceError.refused(let reason) {
             notice = "\(operation)未受理，\(reason)"

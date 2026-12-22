@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     private func updateStatus() {
         let menu = NSMenu()
-        let status = model.running ? "\(model.status) · \(model.config.targetText) × \(model.config.count)" : "显示 GPUHawk"
+        let status = model.original.map { "等原机 · " + $0.server.gpuText } ?? (model.running ? "\(model.status) · \(model.config.targetText) × \(model.config.count)" : "显示 GPUHawk")
         menu.addItem(withTitle: status, action: #selector(show), keyEquivalent: "").target = self
         if let wallet = model.wallet {
             menu.addItem(withTitle: "\(wallet.label)  \(yuan(wallet.assets))", action: nil, keyEquivalent: "")
